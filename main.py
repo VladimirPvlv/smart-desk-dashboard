@@ -41,6 +41,8 @@ from ui.views.gaming_view import GamingModeView
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 log = logging.getLogger(__name__)
 
+WINDOW_TITLE = "Smart Desk Dashboard"
+
 
 @ft.control
 class SmartDeskShell(ft.Stack):
@@ -95,21 +97,76 @@ class SmartDeskShell(ft.Stack):
         self.update()
 
 
+def _apply_linux_borderless_480x320() -> None:
+    """Strip X11 titlebar in-place and snap to 0,0 (480x320) without GTK surface reset."""
+    if os.name == "nt":
+        return
+    try:
+        # Remove window decorations in-place via Motif WM hints so the window stays on the
+        # 480x320 LCD instead of jumping to an unplugged HDMI output on fullscreen.
+        if shutil.which("xprop"):
+            subprocess.run(
+                [
+                    "xprop",
+                    "-name",
+                    WINDOW_TITLE,
+                    "-f",
+                    "_MOTIF_WM_HINTS",
+                    "32c",
+                    "-set",
+                    "_MOTIF_WM_HINTS",
+                    "0x2, 0x0, 0x0, 0x0, 0x0",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+            )
+        if shutil.which("wmctrl"):
+            subprocess.run(
+                ["wmctrl", "-r", WINDOW_TITLE, "-e", "0,0,0,480,320"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+            )
+        elif shutil.which("xdotool"):
+            subprocess.run(
+                [
+                    "xdotool",
+                    "search",
+                    "--name",
+                    WINDOW_TITLE,
+                    "windowmove",
+                    "0",
+                    "0",
+                    "windowsize",
+                    "480",
+                    "320",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=2.0,
+            )
+    except Exception:
+        log.debug("X11 borderless helper skipped", exc_info=True)
+
+
 async def main(page: ft.Page) -> None:
     log.info("Initializing page layout for 480x320 display...")
-    page.title = "Smart Desk Dashboard"
+    page.title = WINDOW_TITLE
     page.theme_mode = ft.ThemeMode.DARK
     page.bgcolor = "#0E1016"
     page.padding = 0
     page.spacing = 0
 
+    # NOTE: Do NOT set page.window.full_screen = True or page.window.frameless = True
+    # before mounting on Raspberry Pi — GTK/X11 either unmaps the software GL surface
+    # or moves the fullscreen window to the disconnected HDMI0 output.
     page.window.width = 480
     page.window.height = 320
     page.window.min_width = 480
     page.window.min_height = 320
-    if os.environ.get("SMARTDESK_WINDOWED", "0") != "1":
-        page.window.frameless = True
-        page.window.full_screen = True
+    page.window.left = 0
+    page.window.top = 0
 
     app_state = AppState()
     shell = SmartDeskShell(
@@ -154,6 +211,10 @@ async def main(page: ft.Page) -> None:
     # background services start pushing state updates.
     await asyncio.sleep(0.2)
     shell.start_services(page)
+
+    if os.name != "nt" and os.environ.get("SMARTDESK_WINDOWED", "0") != "1":
+        await asyncio.sleep(0.8)
+        await asyncio.to_thread(_apply_linux_borderless_480x320)
 
 
 def _launch_chromium_kiosk(url: str) -> None:
