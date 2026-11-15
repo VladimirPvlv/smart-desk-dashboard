@@ -1,0 +1,26 @@
+# Virtual environments
+venv/
+.venv/
+env/
+
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Secrets & API credentials (NEVER commit)
+credentials/
+make_auth.py
+headers_auth.json
+*.pem
+*.key
+.env
+
+# Flet / OS artifacts
+.flet/
+storage/
+.DS_Store
+Thumbs.db

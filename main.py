@@ -1,0 +1,118 @@
+"""Smart Desk Dashboard entry point and navigation shell."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Any
+
+import flet as ft
+from flet.controls.base_control import skip_field
+
+from services.apex_service import ApexService
+from services.google_workspace import GoogleWorkspaceService
+from services.ping_service import PingService
+from services.ytmusic_service import YTMusicService
+from state.app_state import AppState
+from ui.views.base_view import BaseModeView
+from ui.views.focus_view import FocusModeView
+from ui.views.free_view import FreeModeView
+from ui.views.gaming_view import GamingModeView
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+
+
+@ft.control
+class SmartDeskShell(ft.Stack):
+    """Keeps all mode views mounted in a Stack so tab switching preserves state,
+    and owns the lifetime of the background services."""
+
+    app_state: Any = skip_field()
+    workspace_service: Any = skip_field()
+    music_service: Any = skip_field()
+    apex_service: Any = skip_field()
+    ping_service: Any = skip_field()
+    expand: bool | int | None = True
+
+    def init(self) -> None:
+        self._views: list[BaseModeView] = [
+            FocusModeView(
+                app_state=self.app_state,
+                workspace_service=self.workspace_service,
+                music_service=self.music_service,
+                visible=True,
+            ),
+            FreeModeView(
+                app_state=self.app_state,
+                music_service=self.music_service,
+                visible=False,
+            ),
+            GamingModeView(app_state=self.app_state, visible=False),
+        ]
+        self._tasks: list[asyncio.Future] = []
+        self.controls = list(self._views)
+
+    def did_mount(self) -> None:
+        # Background services live on the event loop, independent of the active tab.
+        self._tasks.append(self.page.run_task(self.workspace_service.run))
+        self._tasks.append(self.page.run_task(self.music_service.run))
+        self._tasks.append(self.page.run_task(self.apex_service.run))
+        self._tasks.append(self.page.run_task(self.ping_service.run))
+
+    def will_unmount(self) -> None:
+        for task in self._tasks:
+            task.cancel()
+        self._tasks.clear()
+
+    def switch_tab(self, index: int) -> None:
+        for idx, view in enumerate(self._views):
+            view.mark_active(idx == index)
+        self.update()
+
+
+async def main(page: ft.Page) -> None:
+    page.title = "Smart Desk Dashboard"
+    page.theme_mode = ft.ThemeMode.DARK
+    page.bgcolor = "#0E1016"
+    page.padding = 0
+    page.spacing = 0
+
+    # Kiosk / touch-screen configuration for Raspberry Pi 4B
+    page.window.full_screen = True
+    page.window.frameless = True
+    page.window.width = 800
+    page.window.height = 480
+
+    app_state = AppState()
+    shell = SmartDeskShell(
+        app_state=app_state,
+        workspace_service=GoogleWorkspaceService(app_state),
+        music_service=YTMusicService(app_state),
+        apex_service=ApexService(app_state),
+        ping_service=PingService(app_state),
+    )
+
+    page.navigation_bar = ft.NavigationBar(
+        bgcolor="#151821",
+        indicator_color=ft.Colors.INDIGO_700,
+        selected_index=0,
+        on_change=lambda e: shell.switch_tab(e.control.selected_index),
+        destinations=[
+            ft.NavigationBarDestination(
+                icon=ft.Icons.DASHBOARD_OUTLINED, selected_icon=ft.Icons.DASHBOARD, label="Focus"
+            ),
+            ft.NavigationBarDestination(
+                icon=ft.Icons.MUSIC_NOTE_OUTLINED, selected_icon=ft.Icons.MUSIC_NOTE, label="Free"
+            ),
+            ft.NavigationBarDestination(
+                icon=ft.Icons.SPORTS_ESPORTS_OUTLINED,
+                selected_icon=ft.Icons.SPORTS_ESPORTS,
+                label="Apex Hub",
+            ),
+        ],
+    )
+    page.add(shell)
+
+
+if __name__ == "__main__":
+    ft.run(main)
