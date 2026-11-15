@@ -4,7 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from typing import Any
+
+# On Raspberry Pi / Linux (especially over SSH with DISPLAY=:0 and 480x320 framebuffer
+# displays that lack DRI3), disable the GTK ATK D-Bus bridge and use software GL so
+# Flutter's Impeller renderer doesn't stall or render a blank surface.
+if os.name != "nt":
+    os.environ.setdefault("NO_AT_BRIDGE", "1")
+    os.environ.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
+    os.environ.setdefault("GDK_BACKEND", "x11")
 
 import flet as ft
 from flet.controls.base_control import skip_field
@@ -20,12 +29,12 @@ from ui.views.free_view import FreeModeView
 from ui.views.gaming_view import GamingModeView
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+log = logging.getLogger(__name__)
 
 
 @ft.control
 class SmartDeskShell(ft.Stack):
-    """Keeps all mode views mounted in a Stack so tab switching preserves state,
-    and owns the lifetime of the background services."""
+    """Keeps all mode views mounted in a Stack so tab switching preserves state."""
 
     app_state: Any = skip_field()
     workspace_service: Any = skip_field()
@@ -52,12 +61,15 @@ class SmartDeskShell(ft.Stack):
         self._tasks: list[asyncio.Future] = []
         self.controls = list(self._views)
 
-    def did_mount(self) -> None:
-        # Background services live on the event loop, independent of the active tab.
-        self._tasks.append(self.page.run_task(self.workspace_service.run))
-        self._tasks.append(self.page.run_task(self.music_service.run))
-        self._tasks.append(self.page.run_task(self.apex_service.run))
-        self._tasks.append(self.page.run_task(self.ping_service.run))
+    def start_services(self, page: ft.Page) -> None:
+        """Schedule background services once the shell is mounted on the page."""
+        if self._tasks:
+            return
+        log.info("Starting background services (Workspace, Music, Apex, Ping)...")
+        self._tasks.append(page.run_task(self.workspace_service.run))
+        self._tasks.append(page.run_task(self.music_service.run))
+        self._tasks.append(page.run_task(self.apex_service.run))
+        self._tasks.append(page.run_task(self.ping_service.run))
 
     def will_unmount(self) -> None:
         for task in self._tasks:
@@ -71,16 +83,17 @@ class SmartDeskShell(ft.Stack):
 
 
 async def main(page: ft.Page) -> None:
+    log.info("Initializing page layout for 480x320 display...")
     page.title = "Smart Desk Dashboard"
     page.theme_mode = ft.ThemeMode.DARK
     page.bgcolor = "#0E1016"
     page.padding = 0
     page.spacing = 0
 
-    # Kiosk / touch-screen configuration for 3.5" 480x320 Raspberry Pi display
     page.window.width = 480
     page.window.height = 320
-    page.window.full_screen = True
+    if os.environ.get("SMARTDESK_WINDOWED", "0") != "1":
+        page.window.full_screen = True
 
     app_state = AppState()
     shell = SmartDeskShell(
@@ -115,7 +128,10 @@ async def main(page: ft.Page) -> None:
             ),
         ],
     )
+
     page.add(shell)
+    log.info("Dashboard UI mounted on page.")
+    shell.start_services(page)
 
 
 if __name__ == "__main__":
