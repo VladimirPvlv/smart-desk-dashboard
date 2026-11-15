@@ -52,20 +52,19 @@ class ApexMapWidget(ft.Container):
         self._note = ft.Text(
             size=9,
             color=ft.Colors.AMBER_400,
-            max_lines=2,
+            max_lines=1,
             overflow=ft.TextOverflow.ELLIPSIS,
         )
 
         self.content = ft.Column(
             expand=True,
             spacing=2,
-            scroll=ft.ScrollMode.AUTO,
             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
             controls=[
                 ft.Column(spacing=1, controls=[self._mode, self._map_name]),
                 ft.Row(
                     spacing=6,
-                    vertical_alignment=ft.CrossAxisAlignment.BASELINE,
+                    vertical_alignment=ft.CrossAxisAlignment.CENTER,
                     controls=[self._timer, self._timer_label],
                 ),
                 ft.Column(

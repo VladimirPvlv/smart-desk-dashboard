@@ -1,9 +1,9 @@
 """YouTube Music service (Remote Control + ytmusicapi Metadata).
 
-* ``ytmusicapi`` (synchronous, wrapped in ``asyncio.to_thread``) fetches track metadata
-  and queue items from ``credentials/headers_auth.json``.
-* ``LaptopRemoteBackend`` sends non-blocking HTTP requests (``/playpause``, ``/next``)
-  to ``laptop_music_server.py`` running on the Windows laptop.
+* ``LaptopRemoteBackend`` sends fast, non-blocking HTTP commands (``/playpause``, ``/next``)
+  to ``laptop_music_server.py`` on the Windows laptop only when buttons are pressed.
+* ``ytmusicapi`` fetches track metadata in a worker thread with strict timeouts so
+  slow network/DNS on the Raspberry Pi never stalls startup or the UI event loop.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ log = logging.getLogger(__name__)
 
 CREDENTIALS_DIR = Path(__file__).resolve().parent.parent / "credentials"
 QUEUE_LIMIT = 25
+API_TIMEOUT_SEC = 8.0
 
 
 @dataclass
@@ -48,11 +49,9 @@ class YTMusicService:
         self._state = app_state
         self._auth_file = credentials_dir / "headers_auth.json"
         self._poll_ticks = max(2, poll_interval_sec)
-        self._backend: LaptopRemoteBackend = backend or LaptopRemoteBackend(
-            base_url=None
-        )
+        self._backend: LaptopRemoteBackend = backend or LaptopRemoteBackend()
         self._yt: YTMusic | None = None
-        self._ready = False
+        self._ready = True
         self._queue: list[_Track] = []
         self._index = -1
         self._lock = asyncio.Lock()
@@ -65,57 +64,56 @@ class YTMusicService:
         """Start with ``page.run_task(service.run)``; cancel to stop."""
         try:
             await self._backend.start()
-            await self._initialise()
-            tick = 0
-            while True:
-                await asyncio.sleep(1.0)
-                tick += 1
-                try:
-                    async with self._lock:
-                        if tick % self._poll_ticks == 0:
-                            await self._poll_status()
-                        else:
-                            self._advance_progress_locally()
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    log.exception("Music poll failed")
-        finally:
-            await asyncio.shield(self._backend.stop())
-
-    async def _initialise(self) -> None:
-        """Initialise remote controls and optionally load ytmusicapi metadata."""
-        self._ready = True
-        if not self._auth_file.exists():
-            log.warning("Missing %s — remote keys enabled without metadata", self._auth_file)
+            # Publish ready state immediately so the UI is interactive right away.
             self._publish(
                 track_title="Laptop Remote Ready",
                 artist=f"Target: {self._backend.base_url}",
                 controls_enabled=True,
             )
+            await self._initialise_metadata()
+            while True:
+                await asyncio.sleep(1.0)
+                try:
+                    self._advance_progress_locally()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    log.exception("Music tick failed")
+        finally:
+            await asyncio.shield(self._backend.stop())
+
+    async def _initialise_metadata(self) -> None:
+        """Load optional ytmusicapi metadata in the background with strict timeouts."""
+        if not self._auth_file.exists():
+            log.info("No %s — using remote control without track metadata", self._auth_file)
             return
         try:
-            self._yt = await asyncio.to_thread(self._create_client_blocking)
-            await asyncio.to_thread(self._yt.get_account_info)
+            self._yt = await asyncio.wait_for(
+                asyncio.to_thread(self._create_client_blocking),
+                timeout=API_TIMEOUT_SEC,
+            )
+            await asyncio.wait_for(
+                asyncio.to_thread(self._yt.get_account_info),
+                timeout=API_TIMEOUT_SEC,
+            )
         except Exception as exc:
-            log.error(
-                "YouTube Music auth rejected (%s). Remote buttons still active.",
-                type(exc).__name__,
-            )
-            self._publish(
-                track_title="Laptop Remote Ready",
-                artist="Auth expired (re-export headers_auth.json)",
-                controls_enabled=True,
-            )
+            log.warning("YouTube Music metadata skipped (%s); remote buttons active.", type(exc).__name__)
+            self._yt = None
             return
 
         await self._preload_first_track()
 
     async def _preload_first_track(self) -> None:
         try:
-            seed = await asyncio.to_thread(self._pick_seed_blocking)
+            seed = await asyncio.wait_for(
+                asyncio.to_thread(self._pick_seed_blocking),
+                timeout=API_TIMEOUT_SEC,
+            )
             if seed is not None:
-                self._queue = await asyncio.to_thread(self._fetch_queue_blocking, seed)
+                self._queue = await asyncio.wait_for(
+                    asyncio.to_thread(self._fetch_queue_blocking, seed),
+                    timeout=API_TIMEOUT_SEC,
+                )
             if self._queue:
                 first = self._queue[0]
                 self._index = 0
@@ -128,45 +126,35 @@ class YTMusicService:
                     is_playing=False,
                     controls_enabled=True,
                 )
-                return
         except Exception:
             log.warning("Could not preload initial YouTube Music track", exc_info=True)
-        self._publish(
-            track_title="Nothing playing", artist="Tap play to control laptop", controls_enabled=True
-        )
 
     # ------------------------------------------------------------------ #
-    # Controls (HTTP requests to laptop + metadata sync)
+    # Controls (instant UI update + non-blocking HTTP request to laptop)
     # ------------------------------------------------------------------ #
 
     async def play_pause(self) -> None:
-        if not self._ready:
-            return
         async with self._lock:
             try:
                 was_playing = self._state.music.is_playing
-                now_playing = await self._backend.play_pause(is_currently_playing=was_playing)
+                # Update UI state immediately before network I/O
+                self._publish(is_playing=not was_playing)
+                await self._backend.play_pause(is_currently_playing=was_playing)
                 if self._index < 0 and self._yt is not None:
                     await self._load_queue_metadata(0)
-                self._publish(is_playing=now_playing)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 self._report_error("play/pause", exc)
 
     async def next_track(self) -> None:
-        if not self._ready:
-            return
         async with self._lock:
             try:
+                self._publish(is_playing=True, progress_sec=0)
                 await self._backend.next_track()
                 if self._yt is not None:
                     next_idx = 0 if self._index < 0 else self._index + 1
                     await self._load_queue_metadata(next_idx)
-                    # Also check if the user played something new in the browser.
-                    await self._refresh_latest_from_history()
-                else:
-                    self._publish(is_playing=True, progress_sec=0)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -178,13 +166,22 @@ class YTMusicService:
 
     async def _load_queue_metadata(self, index: int) -> None:
         if not self._queue and self._yt is not None:
-            seed = await asyncio.to_thread(self._pick_seed_blocking)
+            seed = await asyncio.wait_for(
+                asyncio.to_thread(self._pick_seed_blocking),
+                timeout=API_TIMEOUT_SEC,
+            )
             if seed is not None:
-                self._queue = await asyncio.to_thread(self._fetch_queue_blocking, seed)
+                self._queue = await asyncio.wait_for(
+                    asyncio.to_thread(self._fetch_queue_blocking, seed),
+                    timeout=API_TIMEOUT_SEC,
+                )
         if not self._queue:
             return
         if index >= len(self._queue) and self._yt is not None:
-            more = await asyncio.to_thread(self._fetch_queue_blocking, self._queue[-1].video_id)
+            more = await asyncio.wait_for(
+                asyncio.to_thread(self._fetch_queue_blocking, self._queue[-1].video_id),
+                timeout=API_TIMEOUT_SEC,
+            )
             known = {t.video_id for t in self._queue}
             self._queue.extend(t for t in more if t.video_id not in known)
             if index >= len(self._queue):
@@ -201,41 +198,15 @@ class YTMusicService:
             controls_enabled=True,
         )
 
-    async def _refresh_latest_from_history(self) -> None:
-        """Sync metadata if the laptop switched to a new track in YouTube Music."""
-        if self._yt is None:
-            return
-        try:
-            latest = await asyncio.to_thread(self._latest_history_track_blocking)
-            if latest is not None and (
-                not self._queue or latest.video_id != self._queue[max(0, self._index)].video_id
-            ):
-                self._publish(
-                    track_title=latest.title,
-                    artist=latest.artist,
-                    album_art_url=latest.art_url,
-                    duration_sec=latest.duration_sec,
-                )
-        except Exception:
-            log.debug("History refresh skipped", exc_info=True)
-
-    async def _poll_status(self) -> None:
-        status = await self._backend.get_status()
-        music = self._state.music
-        if music.is_playing and music.duration_sec and status.position_sec >= music.duration_sec:
-            if self._yt is not None and self._queue:
-                await self._load_queue_metadata(self._index + 1)
-                return
-        self._publish(
-            is_playing=not status.paused,
-            progress_sec=min(int(status.position_sec), music.duration_sec or int(status.position_sec)),
-        )
-
     def _advance_progress_locally(self) -> None:
+        status = self._backend.get_status()
         music = self._state.music
-        if music.is_playing:
-            cap = music.duration_sec if music.duration_sec > 0 else music.progress_sec + 1
-            self._publish(progress_sec=min(music.progress_sec + 1, cap))
+        if not music.is_playing:
+            return
+        pos = int(status.position_sec)
+        if music.duration_sec > 0 and pos >= music.duration_sec:
+            pos = 0
+        self._publish(progress_sec=pos)
 
     def _publish(self, **changes: Any) -> None:
         music = self._state.music
@@ -245,8 +216,6 @@ class YTMusicService:
 
     def _report_error(self, action: str, exc: Exception) -> None:
         log.error("YouTube Music %s failed: %s", action, exc, exc_info=exc)
-        music = self._state.music
-        self._publish(artist=f"{action} failed: {str(exc)[:50]}", is_playing=music.is_playing)
 
     # ------------------------------------------------------------------ #
     # Blocking ytmusicapi code: ONLY call through asyncio.to_thread
@@ -268,19 +237,7 @@ class YTMusicService:
         }
         if not any(k.lower() == "authorization" for k in headers):
             headers["Authorization"] = "SAPISIDHASH placeholder"
-        self._auth_file.write_text(
-            json.dumps(headers, indent=4, sort_keys=True), encoding="utf-8"
-        )
         return YTMusic(headers)
-
-    def _latest_history_track_blocking(self) -> _Track | None:
-        assert self._yt is not None
-        history = self._yt.get_history()
-        for item in history:
-            track = _parse_track(item)
-            if track is not None:
-                return track
-        return None
 
     def _pick_seed_blocking(self) -> str | None:
         assert self._yt is not None

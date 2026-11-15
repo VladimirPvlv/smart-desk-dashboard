@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import threading
 from datetime import date, datetime, time, timedelta
 from pathlib import Path
@@ -180,6 +181,13 @@ class GoogleWorkspaceService:
                 raise CredentialsMissingError(
                     f"Missing {self._credentials_file}. Download an OAuth 'Desktop app' "
                     "client from Google Cloud Console and save it there."
+                )
+
+            if os.name != "nt":
+                # Avoid launching Chromium on a Raspberry Pi kiosk if token.json is missing.
+                raise CredentialsMissingError(
+                    "Missing credentials/token.json on Raspberry Pi. Run once on your PC "
+                    "to authorise and copy credentials/token.json to the Pi."
                 )
 
             flow = InstalledAppFlow.from_client_secrets_file(str(self._credentials_file), SCOPES)

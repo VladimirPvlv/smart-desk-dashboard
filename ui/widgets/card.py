@@ -49,7 +49,7 @@ def build_card(
                 subtitle,
                 size=10,
                 color=ft.Colors.GREY_400,
-                max_lines=2,
+                max_lines=1,
                 overflow=ft.TextOverflow.ELLIPSIS,
             )
         )
@@ -65,7 +65,6 @@ def build_card(
         content=ft.Column(
             spacing=4,
             expand=bool(expand),
-            scroll=ft.ScrollMode.AUTO if not expand else None,
             controls=controls,
         ),
     )

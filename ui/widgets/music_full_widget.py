@@ -10,7 +10,7 @@ from state.models import MusicState
 from ui.widgets.card import format_mm_ss
 from ui.widgets.music_common import make_art_box, set_art, sized_art_url
 
-ART_SIZE = 76
+ART_SIZE = 72
 
 Handler = Callable[[], None]
 
@@ -43,25 +43,24 @@ class MusicFullWidget(ft.Container):
         self._total = ft.Text(size=9, color=ft.Colors.GREY_500)
         self._play_btn = ft.IconButton(
             icon=ft.Icons.PLAY_CIRCLE_FILLED,
-            icon_size=34,
-            width=40,
-            height=40,
+            icon_size=32,
+            width=38,
+            height=38,
             padding=ft.Padding.all(0),
             icon_color=ft.Colors.INDIGO_300,
             on_click=lambda _: self._on_play_pause and self._on_play_pause(),
         )
         self._next_btn = ft.IconButton(
             icon=ft.Icons.SKIP_NEXT_ROUNDED,
-            icon_size=26,
-            width=34,
-            height=34,
+            icon_size=24,
+            width=32,
+            height=32,
             padding=ft.Padding.all(0),
             icon_color=ft.Colors.INDIGO_200,
             on_click=lambda _: self._on_next and self._on_next(),
         )
         self.content = ft.Column(
             expand=True,
-            scroll=ft.ScrollMode.AUTO,
             alignment=ft.MainAxisAlignment.CENTER,
             horizontal_alignment=ft.CrossAxisAlignment.CENTER,
             spacing=3,
