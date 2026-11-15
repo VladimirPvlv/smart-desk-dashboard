@@ -83,3 +83,13 @@ class PingState:
     belgium_history: list[int] = field(default_factory=list)
     status: str = "idle"  # "idle" | "ok" | "error"
     error: str | None = None
+
+
+@dataclass
+class TelemetryState:
+    """Laptop CPU and GPU temperatures (°C or 'N/A')."""
+
+    cpu_temp: int | str = "N/A"
+    gpu_temp: int | str = "N/A"
+    status: str = "idle"  # "idle" | "ok" | "offline"
+    error: str | None = None

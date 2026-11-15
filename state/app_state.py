@@ -5,7 +5,13 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 
-from state.models import ApexState, GoogleWorkspaceState, MusicState, PingState
+from state.models import (
+    ApexState,
+    GoogleWorkspaceState,
+    MusicState,
+    PingState,
+    TelemetryState,
+)
 
 log = logging.getLogger(__name__)
 
@@ -15,6 +21,7 @@ TOPIC_MUSIC = "music"
 TOPIC_WORKSPACE = "workspace"
 TOPIC_APEX = "apex"
 TOPIC_PING = "ping"
+TOPIC_TELEMETRY = "telemetry"
 
 
 class AppState:
@@ -30,6 +37,7 @@ class AppState:
         self.workspace = GoogleWorkspaceState()
         self.apex = ApexState()
         self.ping = PingState()
+        self.telemetry = TelemetryState()
         self._listeners: dict[str, list[Listener]] = {}
 
     def subscribe(self, topic: str, callback: Listener) -> None:
@@ -48,4 +56,3 @@ class AppState:
                 callback()
             except Exception:  # one bad subscriber must not break the others
                 log.exception("Listener for topic %r failed", topic)
-

@@ -30,6 +30,7 @@ from flet.controls.base_control import skip_field
 from services.apex_service import ApexService
 from services.google_workspace import GoogleWorkspaceService
 from services.ping_service import PingService
+from services.telemetry_service import TelemetryService
 from services.ytmusic_service import YTMusicService
 from state.app_state import AppState
 from ui.views.base_view import BaseModeView
@@ -50,6 +51,7 @@ class SmartDeskShell(ft.Stack):
     music_service: Any = skip_field()
     apex_service: Any = skip_field()
     ping_service: Any = skip_field()
+    telemetry_service: Any = skip_field()
     expand: bool | int | None = True
 
     def init(self) -> None:
@@ -74,12 +76,13 @@ class SmartDeskShell(ft.Stack):
         """Schedule background services once the shell is mounted on the page."""
         if self._tasks:
             return
-        log.info("Starting background services (Workspace, Music, Apex, Ping)...")
+        log.info("Starting background services (Workspace, Music, Apex, Ping, Telemetry)...")
         self._tasks.append(page.run_task(self.workspace_service.run))
         self._tasks.append(page.run_task(self.music_service.run))
         self._tasks.append(page.run_task(self.apex_service.run))
         self._tasks.append(page.run_task(self.ping_service.run))
-        log.info("All 4 background service tasks scheduled. Dashboard is live!")
+        self._tasks.append(page.run_task(self.telemetry_service.run))
+        log.info("All 5 background service tasks scheduled. Dashboard is live!")
 
     def will_unmount(self) -> None:
         for task in self._tasks:
@@ -115,6 +118,7 @@ async def main(page: ft.Page) -> None:
         music_service=YTMusicService(app_state),
         apex_service=ApexService(app_state),
         ping_service=PingService(app_state),
+        telemetry_service=TelemetryService(app_state),
     )
 
     page.navigation_bar = ft.NavigationBar(
