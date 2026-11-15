@@ -31,7 +31,7 @@ sudo apt install -y git python3-venv python3-pip mpv yt-dlp iputils-ping
 
 ### 2. Clone & Install Python Dependencies
 ```bash
-git clone <YOUR_REPO_URL>
+git clone https://github.com/Empty-name/smart-desk-dashboard.git
 cd smart-desk-dashboard
 python3 -m venv venv
 source venv/bin/activate
