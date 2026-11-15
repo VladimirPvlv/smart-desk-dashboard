@@ -104,7 +104,8 @@ async def main(page: ft.Page) -> None:
     page.window.height = 320
     page.window.min_width = 480
     page.window.min_height = 320
-    if os.environ.get("SMARTDESK_FULLSCREEN", "0") == "1":
+    if os.environ.get("SMARTDESK_WINDOWED", "0") != "1":
+        page.window.frameless = True
         page.window.full_screen = True
 
     app_state = AppState()
