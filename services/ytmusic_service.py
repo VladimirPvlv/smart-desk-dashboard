@@ -1,11 +1,9 @@
-"""YouTube Music service.
+"""YouTube Music service (Remote Control + ytmusicapi Metadata).
 
-* ``ytmusicapi`` (synchronous, authenticated with ``credentials/headers_auth.json``)
-  supplies track metadata / the up-next queue.
-* A ``PlaybackBackend`` (mpv by default) produces the audio and reports play/pause state
-  and progress, because ytmusicapi itself cannot play or control anything.
-
-Every blocking call (ytmusicapi and backend IPC) goes through ``asyncio.to_thread``.
+* ``ytmusicapi`` (synchronous, wrapped in ``asyncio.to_thread``) fetches track metadata
+  and queue items from ``credentials/headers_auth.json``.
+* ``LaptopRemoteBackend`` sends non-blocking HTTP requests (``/playpause``, ``/next``)
+  to ``laptop_music_server.py`` running on the Windows laptop.
 """
 
 from __future__ import annotations
@@ -21,20 +19,13 @@ from typing import Any
 from ytmusicapi import YTMusic
 from ytmusicapi.auth.browser import setup_browser
 
-from services.playback_backend import (
-    MpvBackend,
-    PlaybackBackend,
-    PlayerUnavailableError,
-    SimulatedBackend,
-)
+from services.playback_backend import LaptopRemoteBackend
 from state.app_state import TOPIC_MUSIC, AppState
 
 log = logging.getLogger(__name__)
 
 CREDENTIALS_DIR = Path(__file__).resolve().parent.parent / "credentials"
-WATCH_URL = "https://music.youtube.com/watch?v={video_id}"
 QUEUE_LIMIT = 25
-LOAD_GRACE_SEC = 6.0  # ignore "idle" right after loading a track
 
 
 @dataclass
@@ -52,18 +43,18 @@ class YTMusicService:
         app_state: AppState,
         credentials_dir: Path = CREDENTIALS_DIR,
         poll_interval_sec: int = 4,
-        backend: PlaybackBackend | None = None,
+        backend: LaptopRemoteBackend | None = None,
     ) -> None:
         self._state = app_state
         self._auth_file = credentials_dir / "headers_auth.json"
-        self._poll_ticks = max(2, poll_interval_sec)  # loop ticks once per second
-        self._backend: PlaybackBackend = backend or MpvBackend()
+        self._poll_ticks = max(2, poll_interval_sec)
+        self._backend: LaptopRemoteBackend = backend or LaptopRemoteBackend(
+            base_url=None
+        )
         self._yt: YTMusic | None = None
         self._ready = False
         self._queue: list[_Track] = []
         self._index = -1
-        self._loaded_at = 0.0
-        # Serialises control calls and status polls (the player IPC is one-at-a-time).
         self._lock = asyncio.Lock()
 
     # ------------------------------------------------------------------ #
@@ -71,10 +62,10 @@ class YTMusicService:
     # ------------------------------------------------------------------ #
 
     async def run(self) -> None:
-        """Start with ``page.run_task(service.run)``; cancel to stop and kill the player."""
+        """Start with ``page.run_task(service.run)``; cancel to stop."""
         try:
-            if not await self._initialise():
-                return
+            await self._backend.start()
+            await self._initialise()
             tick = 0
             while True:
                 await asyncio.sleep(1.0)
@@ -82,7 +73,7 @@ class YTMusicService:
                 try:
                     async with self._lock:
                         if tick % self._poll_ticks == 0:
-                            await self._poll_backend()
+                            await self._poll_status()
                         else:
                             self._advance_progress_locally()
                 except asyncio.CancelledError:
@@ -90,42 +81,44 @@ class YTMusicService:
                 except Exception:
                     log.exception("Music poll failed")
         finally:
-            await asyncio.shield(asyncio.to_thread(self._backend.stop))
+            await asyncio.shield(self._backend.stop())
 
-    async def _initialise(self) -> bool:
+    async def _initialise(self) -> None:
+        """Initialise remote controls and optionally load ytmusicapi metadata."""
+        self._ready = True
         if not self._auth_file.exists():
-            log.warning("Missing %s", self._auth_file)
-            self._publish_placeholder("Setup Required", "No Auth")
-            return False
+            log.warning("Missing %s — remote keys enabled without metadata", self._auth_file)
+            self._publish(
+                track_title="Laptop Remote Ready",
+                artist=f"Target: {self._backend.base_url}",
+                controls_enabled=True,
+            )
+            return
         try:
             self._yt = await asyncio.to_thread(self._create_client_blocking)
-            await asyncio.to_thread(self._yt.get_account_info)  # fails when signed out
+            await asyncio.to_thread(self._yt.get_account_info)
         except Exception as exc:
             log.error(
-                "YouTube Music auth rejected (%s). Re-export headers_auth.json from a "
-                "logged-in music.youtube.com request.",
+                "YouTube Music auth rejected (%s). Remote buttons still active.",
                 type(exc).__name__,
             )
-            self._publish_placeholder("Auth Error", "Re-export headers_auth.json")
-            return False
-        try:
-            await asyncio.to_thread(self._backend.start)
-        except PlayerUnavailableError as exc:
-            log.warning("%s — falling back to simulated playback clock", exc)
-            self._backend = SimulatedBackend()
-            await asyncio.to_thread(self._backend.start)
-        self._ready = True
+            self._publish(
+                track_title="Laptop Remote Ready",
+                artist="Auth expired (re-export headers_auth.json)",
+                controls_enabled=True,
+            )
+            return
+
         await self._preload_first_track()
-        return True
 
     async def _preload_first_track(self) -> None:
-        """Load the user's most recent track metadata at startup (paused) so the UI is populated."""
         try:
             seed = await asyncio.to_thread(self._pick_seed_blocking)
             if seed is not None:
                 self._queue = await asyncio.to_thread(self._fetch_queue_blocking, seed)
             if self._queue:
                 first = self._queue[0]
+                self._index = 0
                 self._publish(
                     track_title=first.title,
                     artist=first.artist,
@@ -139,11 +132,11 @@ class YTMusicService:
         except Exception:
             log.warning("Could not preload initial YouTube Music track", exc_info=True)
         self._publish(
-            track_title="Nothing playing", artist="Tap play to start", controls_enabled=True
+            track_title="Nothing playing", artist="Tap play to control laptop", controls_enabled=True
         )
 
     # ------------------------------------------------------------------ #
-    # Controls
+    # Controls (HTTP requests to laptop + metadata sync)
     # ------------------------------------------------------------------ #
 
     async def play_pause(self) -> None:
@@ -151,13 +144,11 @@ class YTMusicService:
             return
         async with self._lock:
             try:
-                if self._index < 0:  # nothing loaded yet: build a queue and start it
-                    await self._start_from_seed()
-                    return
-                music = self._state.music
-                target_paused = music.is_playing  # playing -> pause, paused -> play
-                await asyncio.to_thread(self._backend.set_paused, target_paused)
-                self._publish(is_playing=not target_paused)
+                was_playing = self._state.music.is_playing
+                now_playing = await self._backend.play_pause(is_currently_playing=was_playing)
+                if self._index < 0 and self._yt is not None:
+                    await self._load_queue_metadata(0)
+                self._publish(is_playing=now_playing)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -168,46 +159,38 @@ class YTMusicService:
             return
         async with self._lock:
             try:
-                if self._index < 0 and not self._queue:
-                    await self._start_from_seed()
+                await self._backend.next_track()
+                if self._yt is not None:
+                    next_idx = 0 if self._index < 0 else self._index + 1
+                    await self._load_queue_metadata(next_idx)
+                    # Also check if the user played something new in the browser.
+                    await self._refresh_latest_from_history()
                 else:
-                    next_idx = 1 if self._index < 0 else self._index + 1
-                    await self._play_index(next_idx)
+                    self._publish(is_playing=True, progress_sec=0)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 self._report_error("next", exc)
 
     # ------------------------------------------------------------------ #
-    # Internals (callers hold self._lock)
+    # Internals
     # ------------------------------------------------------------------ #
 
-    async def _start_from_seed(self) -> None:
-        if not self._queue:
+    async def _load_queue_metadata(self, index: int) -> None:
+        if not self._queue and self._yt is not None:
             seed = await asyncio.to_thread(self._pick_seed_blocking)
-            if seed is None:
-                self._publish(
-                    track_title="No songs found",
-                    artist="Play something on YouTube Music first",
-                )
-                return
-            self._queue = await asyncio.to_thread(self._fetch_queue_blocking, seed)
-        self._index = -1
-        await self._play_index(0)
-
-    async def _play_index(self, index: int) -> None:
-        if index >= len(self._queue):  # queue exhausted: extend from the last track
-            if not self._queue:
-                return
+            if seed is not None:
+                self._queue = await asyncio.to_thread(self._fetch_queue_blocking, seed)
+        if not self._queue:
+            return
+        if index >= len(self._queue) and self._yt is not None:
             more = await asyncio.to_thread(self._fetch_queue_blocking, self._queue[-1].video_id)
             known = {t.video_id for t in self._queue}
             self._queue.extend(t for t in more if t.video_id not in known)
             if index >= len(self._queue):
-                index = 0  # nothing new: loop the queue
-        track = self._queue[index]
-        await asyncio.to_thread(self._backend.load, WATCH_URL.format(video_id=track.video_id))
+                index = 0
         self._index = index
-        self._loaded_at = asyncio.get_running_loop().time()
+        track = self._queue[index]
         self._publish(
             track_title=track.title,
             artist=track.artist,
@@ -218,32 +201,41 @@ class YTMusicService:
             controls_enabled=True,
         )
 
-    async def _poll_backend(self) -> None:
-        """Every few seconds: re-sync play state/progress from the player."""
-        if self._index < 0:
+    async def _refresh_latest_from_history(self) -> None:
+        """Sync metadata if the laptop switched to a new track in YouTube Music."""
+        if self._yt is None:
             return
-        status = await asyncio.to_thread(self._backend.get_status)
-        now = asyncio.get_running_loop().time()
-        if status.idle and now - self._loaded_at > LOAD_GRACE_SEC:
-            await self._play_index(self._index + 1)  # track finished: auto-advance
-            return
-        changes: dict[str, Any] = {
-            "is_playing": not status.paused and not status.idle,
-            "progress_sec": int(status.position_sec),
-        }
-        if status.duration_sec > 0:
-            changes["duration_sec"] = int(status.duration_sec)
-        self._publish(**changes)
+        try:
+            latest = await asyncio.to_thread(self._latest_history_track_blocking)
+            if latest is not None and (
+                not self._queue or latest.video_id != self._queue[max(0, self._index)].video_id
+            ):
+                self._publish(
+                    track_title=latest.title,
+                    artist=latest.artist,
+                    album_art_url=latest.art_url,
+                    duration_sec=latest.duration_sec,
+                )
+        except Exception:
+            log.debug("History refresh skipped", exc_info=True)
+
+    async def _poll_status(self) -> None:
+        status = await self._backend.get_status()
+        music = self._state.music
+        if music.is_playing and music.duration_sec and status.position_sec >= music.duration_sec:
+            if self._yt is not None and self._queue:
+                await self._load_queue_metadata(self._index + 1)
+                return
+        self._publish(
+            is_playing=not status.paused,
+            progress_sec=min(int(status.position_sec), music.duration_sec or int(status.position_sec)),
+        )
 
     def _advance_progress_locally(self) -> None:
-        """Between polls, tick progress locally (no I/O) so the UI bar moves smoothly."""
         music = self._state.music
-        if music.is_playing and music.duration_sec:
-            self._publish(progress_sec=min(music.progress_sec + 1, music.duration_sec))
-
-    # ------------------------------------------------------------------ #
-    # State helpers (event loop only)
-    # ------------------------------------------------------------------ #
+        if music.is_playing:
+            cap = music.duration_sec if music.duration_sec > 0 else music.progress_sec + 1
+            self._publish(progress_sec=min(music.progress_sec + 1, cap))
 
     def _publish(self, **changes: Any) -> None:
         music = self._state.music
@@ -251,28 +243,16 @@ class YTMusicService:
             setattr(music, name, value)
         self._state.notify(TOPIC_MUSIC)
 
-    def _publish_placeholder(self, title: str, artist: str) -> None:
-        self._publish(
-            track_title=title,
-            artist=artist,
-            album_art_url=None,
-            is_playing=False,
-            duration_sec=0,
-            progress_sec=0,
-            controls_enabled=False,
-        )
-
     def _report_error(self, action: str, exc: Exception) -> None:
         log.error("YouTube Music %s failed: %s", action, exc, exc_info=exc)
         music = self._state.music
-        self._publish(artist=f"{action} failed: {str(exc)[:60]}", is_playing=music.is_playing)
+        self._publish(artist=f"{action} failed: {str(exc)[:50]}", is_playing=music.is_playing)
 
     # ------------------------------------------------------------------ #
     # Blocking ytmusicapi code: ONLY call through asyncio.to_thread
     # ------------------------------------------------------------------ #
 
     def _create_client_blocking(self) -> YTMusic:
-        """Build the client from headers_auth.json (supports both JSON and raw pasted headers)."""
         raw = self._auth_file.read_text(encoding="utf-8-sig").strip()
         try:
             headers: dict[str, str] = json.loads(raw)
@@ -281,7 +261,6 @@ class YTMusicService:
             cleaned = "\n".join(line.strip() for line in inner.splitlines())
             headers = json.loads(setup_browser(headers_raw=cleaned))
 
-        # Strip HTTP/2 pseudo-header values if Chrome DevTools pasted them on separate lines.
         headers = {
             k: v
             for k, v in headers.items()
@@ -293,6 +272,15 @@ class YTMusicService:
             json.dumps(headers, indent=4, sort_keys=True), encoding="utf-8"
         )
         return YTMusic(headers)
+
+    def _latest_history_track_blocking(self) -> _Track | None:
+        assert self._yt is not None
+        history = self._yt.get_history()
+        for item in history:
+            track = _parse_track(item)
+            if track is not None:
+                return track
+        return None
 
     def _pick_seed_blocking(self) -> str | None:
         assert self._yt is not None
@@ -328,7 +316,6 @@ def _parse_track(raw: dict[str, Any]) -> _Track | None:
 
 
 def _parse_length(text: str | None) -> int:
-    """'3:45' -> 225, '1:02:03' -> 3723; anything unparsable -> 0."""
     if not text or not re.fullmatch(r"\d+(:\d{1,2}){1,2}", text):
         return 0
     seconds = 0

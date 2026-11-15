@@ -1,4 +1,4 @@
-"""Focus Mode: Google Calendar agenda, Google Tasks checklist, mini music player."""
+"""Focus Mode (480x320): Google Calendar agenda, Google Tasks checklist, mini music player."""
 
 from __future__ import annotations
 
@@ -15,17 +15,16 @@ from ui.widgets.music_mini_widget import MusicMiniWidget
 from ui.widgets.tasks_widget import TasksWidget
 
 _STATUS_TEXT = {
-    "idle": ("Waiting for first sync…", ft.Colors.GREY_500),
+    "idle": ("Idle", ft.Colors.GREY_500),
     "syncing": ("Syncing…", ft.Colors.GREY_500),
-    "setup_required": ("Setup required", ft.Colors.AMBER_400),
-    "error": ("Sync error", ft.Colors.RED_300),
+    "setup_required": ("No OAuth", ft.Colors.AMBER_400),
+    "error": ("Error", ft.Colors.RED_300),
 }
 
 
 @ft.control
 class FocusModeView(BaseModeView):
     subscribed_topics: tuple[str, ...] = (TOPIC_MUSIC, TOPIC_WORKSPACE)
-    # Services (typed Any to keep the UI layer decoupled from service modules).
     workspace_service: Any = skip_field()
     music_service: Any = skip_field()
 
@@ -33,7 +32,7 @@ class FocusModeView(BaseModeView):
         self._calendar = CalendarWidget()
         self._tasks = TasksWidget()
         self._tasks.set_toggle_handler(self._on_task_toggled)
-        self._status = ft.Text(size=12, color=ft.Colors.GREY_500)
+        self._status = ft.Text(size=9, color=ft.Colors.GREY_500, no_wrap=True)
 
         self._music = MusicMiniWidget()
         self._music.set_handlers(self._on_play_pause, self._on_next)
@@ -52,17 +51,17 @@ class FocusModeView(BaseModeView):
             expand=2,
         )
         music_card = ft.Container(
-            padding=ft.Padding.symmetric(vertical=10, horizontal=16),
+            padding=ft.Padding.symmetric(vertical=4, horizontal=8),
             bgcolor="#171A23",
             border=ft.Border.all(1, "#2A3042"),
-            border_radius=ft.BorderRadius.all(14),
+            border_radius=ft.BorderRadius.all(8),
             content=self._music,
         )
         return ft.Column(
             expand=True,
-            spacing=14,
+            spacing=5,
             controls=[
-                ft.Row(expand=True, spacing=14, controls=[calendar_card, tasks_card]),
+                ft.Row(expand=True, spacing=5, controls=[calendar_card, tasks_card]),
                 music_card,
             ],
         )
@@ -75,16 +74,14 @@ class FocusModeView(BaseModeView):
         self._calendar.set_events(workspace.events)
         self._tasks.set_tasks(workspace.tasks)
         if workspace.status == "ok" and workspace.last_synced:
-            self._status.value = f"Updated {workspace.last_synced:%H:%M}"
+            self._status.value = f"{workspace.last_synced:%H:%M}"
             self._status.color = ft.Colors.GREY_500
         else:
             text, colour = _STATUS_TEXT.get(workspace.status, ("", ft.Colors.GREY_500))
-            self._status.value = f"{text}: {workspace.error}" if workspace.error else text
+            self._status.value = text
             self._status.color = colour
 
         self._music.sync(self.app_state.music)
-
-    # -- callbacks: fire-and-forget the async service calls on the event loop ----
 
     def _on_task_toggled(self, task_id: str, completed: bool) -> None:
         if self.workspace_service is not None and self.page is not None:

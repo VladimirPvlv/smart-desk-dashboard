@@ -1,4 +1,4 @@
-"""Apex map rotation card: current map, MM:SS countdown, next map."""
+"""Compact Apex map rotation widget for 480x320 screen."""
 
 from __future__ import annotations
 
@@ -8,47 +8,68 @@ from state.models import ApexState
 from ui.widgets.card import format_mm_ss
 
 APEX_RED = "#E8453C"
-_WARNING_SEC = 5 * 60  # timer turns red in the last five minutes
+_WARNING_SEC = 5 * 60
 
 
 @ft.control
 class ApexMapWidget(ft.Container):
-    """Presentation only; the owning view subscribes to ``TOPIC_APEX`` and calls ``sync``."""
+    """Compact map rotation display without heavy background images."""
 
     def init(self) -> None:
-        self._image_url: str | None = None
         self.expand = True
-        self.padding = ft.Padding.all(18)
-        self.border_radius = ft.BorderRadius.all(12)
+        self.padding = ft.Padding.symmetric(vertical=4, horizontal=6)
+        self.border_radius = ft.BorderRadius.all(6)
         self.bgcolor = "#10131B"
-        self.clip_behavior = ft.ClipBehavior.ANTI_ALIAS
 
         self._mode = ft.Text(
-            "BATTLE ROYALE  •  NOW",
-            size=11,
+            "BATTLE ROYALE",
+            size=9,
             weight=ft.FontWeight.BOLD,
             color=APEX_RED,
-            style=ft.TextStyle(letter_spacing=2),
         )
         self._map_name = ft.Text(
-            "—", size=30, weight=ft.FontWeight.W_800, color=ft.Colors.WHITE, no_wrap=True
+            "—",
+            size=13,
+            weight=ft.FontWeight.W_700,
+            color=ft.Colors.WHITE,
+            max_lines=1,
+            overflow=ft.TextOverflow.ELLIPSIS,
         )
-        self._timer_label = ft.Text("NEXT ROTATION IN", size=11, color=ft.Colors.GREY_400)
+        self._timer_label = ft.Text("ROTATION IN", size=9, color=ft.Colors.GREY_400)
         self._timer = ft.Text(
-            "00:00", size=54, weight=ft.FontWeight.W_900, color=ft.Colors.WHITE
+            "00:00",
+            size=20,
+            weight=ft.FontWeight.W_800,
+            color=ft.Colors.WHITE,
         )
-        self._next = ft.Text(size=15, color=ft.Colors.GREY_300, weight=ft.FontWeight.W_500)
-        self._note = ft.Text(size=12, color=ft.Colors.AMBER_400, max_lines=2)
+        self._next = ft.Text(
+            size=10,
+            color=ft.Colors.GREY_300,
+            weight=ft.FontWeight.W_500,
+            max_lines=1,
+            overflow=ft.TextOverflow.ELLIPSIS,
+        )
+        self._note = ft.Text(
+            size=9,
+            color=ft.Colors.AMBER_400,
+            max_lines=2,
+            overflow=ft.TextOverflow.ELLIPSIS,
+        )
 
         self.content = ft.Column(
             expand=True,
             spacing=2,
+            scroll=ft.ScrollMode.AUTO,
             alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
             controls=[
-                ft.Column(spacing=2, controls=[self._mode, self._map_name]),
-                ft.Column(spacing=0, controls=[self._timer_label, self._timer]),
+                ft.Column(spacing=1, controls=[self._mode, self._map_name]),
+                ft.Row(
+                    spacing=6,
+                    vertical_alignment=ft.CrossAxisAlignment.BASELINE,
+                    controls=[self._timer, self._timer_label],
+                ),
                 ft.Column(
-                    spacing=2,
+                    spacing=1,
                     controls=[
                         ft.Divider(height=1, color="#2A3042"),
                         self._next,
@@ -65,15 +86,6 @@ class ApexMapWidget(ft.Container):
         self._timer.color = (
             APEX_RED if 0 < apex.remaining_sec <= _WARNING_SEC else ft.Colors.WHITE
         )
-        self._next.value = f"NEXT:  {apex.next_map.name}" if apex.next_map.name != "—" else ""
+        self._next.value = f"Next: {apex.next_map.name}" if apex.next_map.name != "—" else ""
         self._note.value = apex.error or ""
         self._note.color = ft.Colors.RED_300 if apex.status == "error" else ft.Colors.AMBER_400
-        self._set_background(apex.current_map.image_url)
-
-    def _set_background(self, url: str | None) -> None:
-        if url == self._image_url:
-            return
-        self._image_url = url
-        self.image = (
-            ft.DecorationImage(src=url, fit=ft.BoxFit.COVER, opacity=0.28) if url else None
-        )

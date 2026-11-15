@@ -1,4 +1,4 @@
-"""Smart Desk Dashboard entry point and navigation shell."""
+"""Smart Desk Dashboard entry point and navigation shell (optimized for 480x320)."""
 
 from __future__ import annotations
 
@@ -77,11 +77,11 @@ async def main(page: ft.Page) -> None:
     page.padding = 0
     page.spacing = 0
 
-    # Kiosk / touch-screen configuration for Raspberry Pi 4B
+    # Kiosk / touch-screen configuration for 3.5" 480x320 Raspberry Pi display
     page.window.full_screen = True
     page.window.frameless = True
-    page.window.width = 800
-    page.window.height = 480
+    page.window.width = 480
+    page.window.height = 320
 
     app_state = AppState()
     shell = SmartDeskShell(
@@ -92,22 +92,28 @@ async def main(page: ft.Page) -> None:
         ping_service=PingService(app_state),
     )
 
+    # Ultra-compact navigation bar (42px height, small 16px icons) to maximize vertical space
     page.navigation_bar = ft.NavigationBar(
+        height=42,
         bgcolor="#151821",
         indicator_color=ft.Colors.INDIGO_700,
         selected_index=0,
         on_change=lambda e: shell.switch_tab(e.control.selected_index),
         destinations=[
             ft.NavigationBarDestination(
-                icon=ft.Icons.DASHBOARD_OUTLINED, selected_icon=ft.Icons.DASHBOARD, label="Focus"
+                icon=ft.Icon(ft.Icons.DASHBOARD_OUTLINED, size=16),
+                selected_icon=ft.Icon(ft.Icons.DASHBOARD, size=16),
+                label="Focus",
             ),
             ft.NavigationBarDestination(
-                icon=ft.Icons.MUSIC_NOTE_OUTLINED, selected_icon=ft.Icons.MUSIC_NOTE, label="Free"
+                icon=ft.Icon(ft.Icons.MUSIC_NOTE_OUTLINED, size=16),
+                selected_icon=ft.Icon(ft.Icons.MUSIC_NOTE, size=16),
+                label="Free",
             ),
             ft.NavigationBarDestination(
-                icon=ft.Icons.SPORTS_ESPORTS_OUTLINED,
-                selected_icon=ft.Icons.SPORTS_ESPORTS,
-                label="Apex Hub",
+                icon=ft.Icon(ft.Icons.SPORTS_ESPORTS_OUTLINED, size=16),
+                selected_icon=ft.Icon(ft.Icons.SPORTS_ESPORTS, size=16),
+                label="Apex",
             ),
         ],
     )

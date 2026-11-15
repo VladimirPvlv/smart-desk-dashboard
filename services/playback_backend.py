@@ -1,31 +1,43 @@
-"""Audio playback backends.
+"""Async HTTP remote-control backend targeting ``laptop_music_server.py`` on the Windows laptop.
 
-ytmusicapi can browse/search YouTube Music, but it has NO playback or remote-control
-endpoints. Actual audio on the Pi is therefore produced by a local player. The default
-backend drives ``mpv`` (which resolves YouTube URLs through yt-dlp) over its JSON IPC.
-
-All methods here are BLOCKING; the service always calls them via ``asyncio.to_thread``.
+Instead of playing audio locally on the Raspberry Pi via ``mpv``, the Pi sends
+non-blocking HTTP requests (``/playpause``, ``/next``, ``/status``) to the laptop
+server over the local network using ``httpx.AsyncClient``.
 """
 
 from __future__ import annotations
 
-import itertools
-import json
 import logging
 import os
-import shutil
-import socket
-import subprocess
-import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Protocol
+from pathlib import Path
+
+import httpx
 
 log = logging.getLogger(__name__)
 
+CREDENTIALS_DIR = Path(__file__).resolve().parent.parent / "credentials"
+DEFAULT_LAPTOP_URL = "http://127.0.0.1:8080"
 
-class PlayerUnavailableError(RuntimeError):
-    """The playback backend (mpv) is missing or failed to start."""
+
+def resolve_laptop_base_url(credentials_dir: Path = CREDENTIALS_DIR) -> str:
+    """Resolve ``http://<LAPTOP_IP>:8080`` from env or ``credentials/laptop_ip.txt``."""
+    env_url = os.environ.get("LAPTOP_MUSIC_URL", "").strip()
+    if env_url:
+        return env_url.rstrip("/")
+
+    ip_file = credentials_dir / "laptop_ip.txt"
+    if ip_file.exists():
+        raw = ip_file.read_text(encoding="utf-8").strip()
+        if raw:
+            if raw.startswith(("http://", "https://")):
+                return raw.rstrip("/")
+            if ":" in raw:
+                return f"http://{raw}"
+            return f"http://{raw}:8080"
+
+    return DEFAULT_LAPTOP_URL
 
 
 @dataclass
@@ -33,49 +45,65 @@ class PlayerStatus:
     paused: bool
     position_sec: float
     duration_sec: float
-    idle: bool  # nothing loaded / the last track finished
+    idle: bool
 
 
-class PlaybackBackend(Protocol):
-    def start(self) -> None: ...
-    def stop(self) -> None: ...
-    def load(self, url: str) -> None: ...
-    def set_paused(self, paused: bool) -> None: ...
-    def get_status(self) -> PlayerStatus: ...
+class LaptopRemoteBackend:
+    """Async HTTP client that sends media commands to the Windows laptop."""
 
-
-class SimulatedBackend:
-    """In-memory clock fallback when ``mpv`` is not installed on the dev machine.
-
-    Allows the UI, queue navigation, and metadata sync from ``ytmusicapi`` to work
-    interactively even before ``mpv`` + ``yt-dlp`` are installed on the host.
-    """
-
-    def __init__(self) -> None:
+    def __init__(self, base_url: str | None = None, timeout_sec: float = 2.5) -> None:
+        self._base_url = (base_url or resolve_laptop_base_url()).rstrip("/")
+        self._timeout = timeout_sec
+        self._client: httpx.AsyncClient | None = None
         self._paused: bool = True
         self._loaded: bool = False
         self._position_sec: float = 0.0
         self._last_ts: float = time.monotonic()
 
-    def start(self) -> None:
-        self._last_ts = time.monotonic()
+    @property
+    def base_url(self) -> str:
+        return self._base_url
 
-    def stop(self) -> None:
+    async def start(self) -> None:
+        self._last_ts = time.monotonic()
+        if self._client is None:
+            self._client = httpx.AsyncClient(base_url=self._base_url, timeout=self._timeout)
+
+    async def stop(self) -> None:
         self._loaded = False
         self._paused = True
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
 
-    def load(self, url: str) -> None:
+    async def play_pause(self, is_currently_playing: bool = False) -> bool:
+        """Send ``POST /playpause`` to the laptop and return the new ``is_playing`` state."""
+        self._sync_clock()
+        data = await self._request(
+            "/playpause", params={"playing": "1" if is_currently_playing else "0"}
+        )
+        if data is not None and "is_playing" in data:
+            self._paused = not bool(data["is_playing"])
+        else:
+            self._paused = is_currently_playing
+        self._loaded = True
+        self._last_ts = time.monotonic()
+        return not self._paused
+
+    async def next_track(self) -> None:
+        """Send ``POST /next`` to the laptop and reset the track timer."""
+        await self._request("/next")
         self._loaded = True
         self._paused = False
         self._position_sec = 0.0
         self._last_ts = time.monotonic()
 
-    def set_paused(self, paused: bool) -> None:
+    async def get_status(self) -> PlayerStatus:
+        """Poll ``GET /status`` if reachable, falling back to local clock tracking."""
         self._sync_clock()
-        self._paused = paused
-
-    def get_status(self) -> PlayerStatus:
-        self._sync_clock()
+        data = await self._request("/status", method="GET", quiet=True)
+        if data is not None and "is_playing" in data:
+            self._paused = not bool(data["is_playing"])
         return PlayerStatus(
             paused=self._paused,
             position_sec=self._position_sec,
@@ -83,116 +111,27 @@ class SimulatedBackend:
             idle=not self._loaded,
         )
 
+    async def _request(
+        self,
+        path: str,
+        method: str = "POST",
+        params: dict[str, str] | None = None,
+        quiet: bool = False,
+    ) -> dict | None:
+        if self._client is None:
+            await self.start()
+        assert self._client is not None
+        try:
+            resp = await self._client.request(method, path, params=params)
+            resp.raise_for_status()
+            return resp.json() if resp.content else {}
+        except Exception as exc:
+            if not quiet:
+                log.warning("Laptop music server (%s%s) unreachable: %s", self._base_url, path, exc)
+            return None
+
     def _sync_clock(self) -> None:
         now = time.monotonic()
         if self._loaded and not self._paused:
             self._position_sec += max(0.0, now - self._last_ts)
         self._last_ts = now
-
-
-class MpvBackend:
-    """Controls a headless mpv process through its JSON IPC server."""
-
-    def __init__(self, ipc_name: str = "smartdesk-mpv") -> None:
-        self._is_windows = os.name == "nt"
-        self._ipc_path = (
-            rf"\\.\pipe\{ipc_name}" if self._is_windows else f"/tmp/{ipc_name}.sock"
-        )
-        self._proc: subprocess.Popen | None = None
-        self._lock = threading.Lock()
-        self._ids = itertools.count(1)
-
-    # -- lifecycle ---------------------------------------------------------
-
-    def start(self) -> None:
-        exe = shutil.which("mpv")
-        if exe is None:
-            raise PlayerUnavailableError("mpv not found (install mpv and yt-dlp)")
-        if not self._is_windows and os.path.exists(self._ipc_path):
-            os.unlink(self._ipc_path)
-        self._proc = subprocess.Popen(
-            [
-                exe,
-                "--idle=yes",
-                "--no-video",
-                "--no-terminal",
-                "--ytdl-format=bestaudio/best",
-                f"--input-ipc-server={self._ipc_path}",
-            ],
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        deadline = time.monotonic() + 8
-        while time.monotonic() < deadline:
-            if self._proc.poll() is not None:
-                raise PlayerUnavailableError("mpv exited during startup")
-            try:
-                self._command("get_property", "idle-active")
-                return
-            except OSError:
-                time.sleep(0.2)
-        raise PlayerUnavailableError("mpv IPC did not come up")
-
-    def stop(self) -> None:
-        if self._proc and self._proc.poll() is None:
-            self._proc.terminate()
-            try:
-                self._proc.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                self._proc.kill()
-        self._proc = None
-
-    # -- playback ----------------------------------------------------------
-
-    def load(self, url: str) -> None:
-        self._command("loadfile", url, "replace")
-        self._command("set_property", "pause", False)
-
-    def set_paused(self, paused: bool) -> None:
-        self._command("set_property", "pause", paused)
-
-    def get_status(self) -> PlayerStatus:
-        return PlayerStatus(
-            paused=bool(self._get("pause", True)),
-            position_sec=float(self._get("time-pos", 0.0) or 0.0),
-            duration_sec=float(self._get("duration", 0.0) or 0.0),
-            idle=bool(self._get("idle-active", True)),
-        )
-
-    # -- IPC ---------------------------------------------------------------
-
-    def _get(self, prop: str, default: Any) -> Any:
-        try:
-            value = self._command("get_property", prop)
-        except RuntimeError:  # e.g. "property unavailable" while idle
-            return default
-        return default if value is None else value
-
-    def _command(self, *args: Any) -> Any:
-        request_id = next(self._ids)
-        payload = json.dumps({"command": list(args), "request_id": request_id}).encode() + b"\n"
-        with self._lock:
-            if self._is_windows:
-                with open(self._ipc_path, "r+b", buffering=0) as pipe:
-                    pipe.write(payload)
-                    return self._read_reply(pipe.readline, request_id)
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
-                sock.settimeout(3)
-                sock.connect(self._ipc_path)
-                sock.sendall(payload)
-                reader = sock.makefile("rb")
-                return self._read_reply(reader.readline, request_id)
-
-    @staticmethod
-    def _read_reply(readline: Any, request_id: int) -> Any:
-        while True:
-            line = readline()
-            if not line:
-                raise OSError("mpv IPC closed")
-            message = json.loads(line)
-            if message.get("request_id") != request_id:
-                continue  # asynchronous event, not our reply
-            if message.get("error") != "success":
-                raise RuntimeError(message.get("error", "mpv error"))
-            return message.get("data")

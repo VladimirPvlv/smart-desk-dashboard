@@ -1,4 +1,4 @@
-"""Gaming Mode (Apex Hub): map rotation, datacenter ping graph, laptop telemetry placeholder."""
+"""Gaming Mode / Apex Hub (480x320): map rotation, datacenter ping graph, laptop telemetry."""
 
 from __future__ import annotations
 
@@ -20,27 +20,27 @@ class GamingModeView(BaseModeView):
         self._ping = PingGraphWidget()
 
         map_card = build_card(
-            title="Apex Legends — Map Rotation",
+            title="Map Rotation",
             icon=ft.Icons.MAP_OUTLINED,
             body=self._apex,
             expand=2,
         )
         ping_card = build_card(
-            title="Server Ping (EU)",
+            title="EU Ping",
             icon=ft.Icons.SHOW_CHART,
             body=self._ping,
             expand=3,
         )
         telemetry_card = build_card(
-            title="ASUS ROG Strix G712LWS Telemetry",
+            title="ROG Strix Telemetry",
             icon=ft.Icons.MEMORY,
-            subtitle="Placeholder: UDP listener for CPU/GPU temps and load.",
+            subtitle="UDP CPU/GPU temps & load.",
         )
         return ft.Column(
             expand=True,
-            spacing=14,
+            spacing=5,
             controls=[
-                ft.Row(expand=True, spacing=14, controls=[map_card, ping_card]),
+                ft.Row(expand=True, spacing=5, controls=[map_card, ping_card]),
                 telemetry_card,
             ],
         )

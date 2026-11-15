@@ -1,4 +1,4 @@
-"""Free Mode: fullscreen YouTube Music, Haifa transit, weather & tech news (placeholders)."""
+"""Free Mode (480x320): YouTube Music remote player, Haifa transit, weather & tech news."""
 
 from __future__ import annotations
 
@@ -29,23 +29,23 @@ class FreeModeView(BaseModeView):
             expand=3,
         )
         transit_card = build_card(
-            title="Haifa Public Transport",
+            title="Haifa Transit",
             icon=ft.Icons.DIRECTIONS_BUS,
-            subtitle="Placeholder: live arrival countdowns.",
+            subtitle="Live arrival timers.",
             expand=1,
         )
         weather_news_card = build_card(
-            title="Weather & Tech News",
+            title="Weather & News",
             icon=ft.Icons.WB_SUNNY_OUTLINED,
-            subtitle="Placeholder: Haifa forecast and tech headlines.",
+            subtitle="Haifa forecast & news.",
             expand=1,
         )
         return ft.Row(
             expand=True,
-            spacing=14,
+            spacing=5,
             controls=[
                 music_card,
-                ft.Column(expand=2, spacing=14, controls=[transit_card, weather_news_card]),
+                ft.Column(expand=2, spacing=5, controls=[transit_card, weather_news_card]),
             ],
         )
 
