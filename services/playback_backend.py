@@ -68,8 +68,7 @@ class LaptopRemoteBackend:
 
     async def start(self) -> None:
         self._last_ts = time.monotonic()
-        if self._client is None:
-            self._client = httpx.AsyncClient(base_url=self._base_url, timeout=self._timeout)
+        log.info("Laptop remote backend configured for %s", self._base_url)
 
     async def stop(self) -> None:
         self._loaded = False
@@ -113,8 +112,7 @@ class LaptopRemoteBackend:
         params: dict[str, str] | None = None,
     ) -> dict | None:
         if self._client is None:
-            await self.start()
-        assert self._client is not None
+            self._client = httpx.AsyncClient(base_url=self._base_url, timeout=self._timeout)
         try:
             resp = await self._client.post(path, params=params)
             resp.raise_for_status()

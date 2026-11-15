@@ -70,10 +70,16 @@ class GoogleWorkspaceService:
 
     async def run(self) -> None:
         """Polling loop. Start with ``page.run_task(service.run)``; cancel to stop."""
+        log.info("Google Workspace service started.")
         delay = self._poll_interval
         while True:
             try:
                 await self.refresh()
+                log.info(
+                    "Google Workspace synced (%d events, %d tasks).",
+                    len(self._state.workspace.events),
+                    len(self._state.workspace.tasks),
+                )
                 delay = self._poll_interval
             except CredentialsMissingError as exc:
                 self._set_status("setup_required", str(exc))
@@ -93,8 +99,10 @@ class GoogleWorkspaceService:
             ws = self._state.workspace
             if ws.status != "ok":
                 self._set_status("syncing", None)
-            await self._ensure_authorized()
-            events, tasks = await asyncio.to_thread(self._fetch_all_blocking)
+            await asyncio.wait_for(self._ensure_authorized(), timeout=15.0)
+            events, tasks = await asyncio.wait_for(
+                asyncio.to_thread(self._fetch_all_blocking), timeout=15.0
+            )
             # Keep optimistic state for toggles the API has not confirmed yet.
             for task in tasks:
                 if task.id in self._pending_toggles:

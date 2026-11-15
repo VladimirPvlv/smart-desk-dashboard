@@ -5,15 +5,24 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shutil
+import subprocess
+import sys
 from typing import Any
 
 # On Raspberry Pi / Linux (especially over SSH with DISPLAY=:0 and 480x320 framebuffer
-# displays that lack DRI3), disable the GTK ATK D-Bus bridge and use software GL so
-# Flutter's Impeller renderer doesn't stall or render a blank surface.
+# displays that lack DRI3):
+# 1. Disable Flutter's Impeller backend (FLET_NO_IMPELLER=true) so Flet's Linux client
+#    uses Skia instead of stalling/blanking on OpenGLESSDF without DRI3.
+# 2. Disable the GTK ATK accessibility bridge (NO_AT_BRIDGE=1) and allow software GL.
 if os.name != "nt":
+    os.environ.setdefault("FLET_NO_IMPELLER", "true")
     os.environ.setdefault("NO_AT_BRIDGE", "1")
     os.environ.setdefault("LIBGL_ALWAYS_SOFTWARE", "1")
-    os.environ.setdefault("GDK_BACKEND", "x11")
+    if "XDG_RUNTIME_DIR" not in os.environ:
+        runtime_dir = f"/run/user/{os.getuid()}"
+        if os.path.isdir(runtime_dir):
+            os.environ["XDG_RUNTIME_DIR"] = runtime_dir
 
 import flet as ft
 from flet.controls.base_control import skip_field
@@ -70,6 +79,7 @@ class SmartDeskShell(ft.Stack):
         self._tasks.append(page.run_task(self.music_service.run))
         self._tasks.append(page.run_task(self.apex_service.run))
         self._tasks.append(page.run_task(self.ping_service.run))
+        log.info("All 4 background service tasks scheduled. Dashboard is live!")
 
     def will_unmount(self) -> None:
         for task in self._tasks:
@@ -92,7 +102,9 @@ async def main(page: ft.Page) -> None:
 
     page.window.width = 480
     page.window.height = 320
-    if os.environ.get("SMARTDESK_WINDOWED", "0") != "1":
+    page.window.min_width = 480
+    page.window.min_height = 320
+    if os.environ.get("SMARTDESK_FULLSCREEN", "0") == "1":
         page.window.full_screen = True
 
     app_state = AppState()
@@ -130,9 +142,53 @@ async def main(page: ft.Page) -> None:
     )
 
     page.add(shell)
+    page.update()
     log.info("Dashboard UI mounted on page.")
+
+    # Yield briefly so the initial 480x320 UI frame flushes to the display before
+    # background services start pushing state updates.
+    await asyncio.sleep(0.2)
     shell.start_services(page)
 
 
+def _launch_chromium_kiosk(url: str) -> None:
+    """On Linux/Raspberry Pi, launch Chromium in 480x320 kiosk mode if available."""
+    if os.name == "nt":
+        return
+    for binary in ("chromium-browser", "chromium", "google-chrome"):
+        exe = shutil.which(binary)
+        if exe:
+            log.info("Launching %s in 480x320 kiosk mode -> %s", binary, url)
+            subprocess.Popen(
+                [
+                    exe,
+                    f"--app={url}",
+                    "--kiosk",
+                    "--window-size=480,320",
+                    "--window-position=0,0",
+                    "--noerrdialogs",
+                    "--disable-infobars",
+                    "--check-for-update-interval=31536000",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return
+    log.info("Open %s in a browser on your Raspberry Pi.", url)
+
+
 if __name__ == "__main__":
-    ft.run(main)
+    use_web = "--web" in sys.argv or os.environ.get("SMARTDESK_WEB", "0") == "1"
+    if use_web:
+        port = int(os.environ.get("SMARTDESK_PORT", "8550"))
+        url = f"http://127.0.0.1:{port}"
+        log.info("Starting Smart Desk Dashboard in Web/Kiosk mode on %s", url)
+        _launch_chromium_kiosk(url)
+        ft.run(main, view=ft.AppView.WEB_BROWSER, host="0.0.0.0", port=port)
+    else:
+        log.info(
+            "Starting Flet desktop mode (FLET_NO_IMPELLER=%s). "
+            "Tip: run `python3 main.py --web` for Chromium kiosk mode on SPI screens.",
+            os.environ.get("FLET_NO_IMPELLER", "false"),
+        )
+        ft.run(main)

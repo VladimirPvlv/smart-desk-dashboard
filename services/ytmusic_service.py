@@ -62,6 +62,7 @@ class YTMusicService:
 
     async def run(self) -> None:
         """Start with ``page.run_task(service.run)``; cancel to stop."""
+        log.info("YouTube Music service started.")
         try:
             await self._backend.start()
             # Publish ready state immediately so the UI is interactive right away.
@@ -71,6 +72,7 @@ class YTMusicService:
                 controls_enabled=True,
             )
             await self._initialise_metadata()
+            log.info("YouTube Music service ready.")
             while True:
                 await asyncio.sleep(1.0)
                 try:

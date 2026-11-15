@@ -47,8 +47,10 @@ class ApexService:
 
     async def run(self) -> None:
         """Start with ``page.run_task(service.run)``; cancel to stop."""
+        log.info("Apex Legends service started.")
         api_key = await asyncio.to_thread(self._read_key)
         if not api_key:
+            log.warning("Apex Legends skipped: missing %s", self._key_file)
             self._set_status("setup_required", f"Add your API key to {self._key_file.name}")
             return
         async with httpx.AsyncClient(timeout=10.0) as client:
@@ -117,6 +119,12 @@ class ApexService:
         apex.status = "ok"
         apex.error = None
         self._end_monotonic = time.monotonic() + remaining if remaining > 0 else None
+        log.info(
+            "Apex map rotation updated: %s (%ds left) -> %s",
+            apex.current_map.name,
+            remaining,
+            apex.next_map.name,
+        )
         self._state.notify(TOPIC_APEX)
 
     # ------------------------------------------------------------------ #

@@ -44,6 +44,8 @@ class PingService:
 
     async def run(self) -> None:
         """Start with ``page.run_task(service.run)``; cancel to stop."""
+        log.info("Ping latency service started (%s, %s).", self._frankfurt, self._belgium)
+        first_cycle = True
         while True:
             started = asyncio.get_running_loop().time()
             try:
@@ -51,6 +53,13 @@ class PingService:
                     self._ping_once(self._frankfurt), self._ping_once(self._belgium)
                 )
                 self._record(frankfurt, belgium)
+                if first_cycle:
+                    log.info(
+                        "Initial ping recorded — Frankfurt: %s, Belgium: %s",
+                        f"{frankfurt}ms" if frankfurt != PING_LOST else "timeout",
+                        f"{belgium}ms" if belgium != PING_LOST else "timeout",
+                    )
+                    first_cycle = False
             except FileNotFoundError:
                 self._state.ping.status = "error"
                 self._state.ping.error = "`ping` command not found"
